@@ -20,12 +20,6 @@ import matplotlib.pyplot as plt
 # plt.style.use('science')
 # plt.style.use('nature')
 plt.style.use('science')
-plt.rcParams['image.cmap'] = 'gray'
-plt.rcParams["figure.figsize"] =(3.5  , 2.625 )
-plt.rcParams['lines.markersize'] = plt.rcParams['lines.markersize'] *0.8
-plt.rcParams['lines.linewidth'] /= 1.5
-
-
 
 from cycler import cycler
 colors=["#ef476f","#f78c6b","#ffd166","#06d6a0","#118ab2","#073b4c"]

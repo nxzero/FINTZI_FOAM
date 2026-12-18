@@ -29,7 +29,7 @@ nt = TensorHead("n", [L]) #normal vector
 
 
 i, j, k, l, m, o,p = tensor_indices("i j k l m o p",L)
-k1,k2,k3,k4,k5,k6,k7,k8,k9 = tensor_indices("k_1:10",L)
+k0,k1,k2,k3,k4,k5,k6,k7,k8,k9 = tensor_indices("k_0:10",L)
 l1,l2,l3,l4,l5,l6,l7,l8,l9 = tensor_indices("l_1:10",L)
 
 ##fundamental classes of scalar tensor such as r 
@@ -43,10 +43,9 @@ class Scalar_Tensor(Symbol):
 
 
 class R(Scalar_Tensor):
-    def __new__(cls):
+    def __new__(cls, *args, **kwargs):
         obj = Symbol.__new__(cls,f'R',positive=True)
-        return obj
-    
+        return obj 
     def _eval_partial_derivative(self,v):# here v represent x since r = (x.x)^(1/2)
         if isinstance(v, TensExpr):
             v=v.substitute_indices(*[(idx,-idx) for idx in v.get_indices()])
@@ -77,6 +76,10 @@ class X(Scalar_Tensor):
         else:
             return 0
 ### simplify function with r
+def n(idx):
+    return x(idx)/r # norm of position 
+
+def Ip(i,j): return Id(i,j) - n(i)*n(j)
 
 def Rto1(X,at_r=1):
     return X.subs(r,at_r)
@@ -86,7 +89,7 @@ def xton(X):
                      lambda arg: r*nt(*arg.get_indices())))
 def ntox(X):
     return X.replace(lambda arg:  isinstance(arg,Tensor) and arg.head.name=='n', 
-                     lambda arg: x(*arg.get_indices())/r ).doit()
+                     lambda arg: n(*arg.get_indices())).doit()
 
 def x_to_mx(X):
     '''this is usefull to get the opposite if F(x) i.e. F(-x) '''
@@ -121,67 +124,38 @@ class TensorField(Tensor):
         return TF 
 
 ### DERIVATIVE ON TENSOR EXPR FUNCTIONs 
-def tensor_derivative(expr,v):
-    if isinstance(expr, TensExpr):
-        if expr.has(Scalar_Tensor):
-            if isinstance(expr, TensAdd):
-                return TensAdd(*[tensor_derivative(arg, v) for arg in expr.args])
-            elif isinstance(expr, TensMul):
-                terms = []
-                for i, factor in enumerate(expr.args):
-                    d_factor = tensor_derivative(factor, v)
-                    other_factors = expr.args[:i] + expr.args[i+1:]
-                    if d_factor: terms.append(TensMul(d_factor, *other_factors))
-                return expand(TensAdd(*terms))
-        else: 
-            return expr._eval_partial_derivative(v)
-        
-    elif isinstance(expr,Scalar_Tensor):
-        return expr._eval_partial_derivative(v)
-    
-    elif isinstance(expr, Add):
-        ### this assume that no other scalar are func of the tensor v apart form Scalar_tensor
-        return Add(*[tensor_derivative(arg, v) for arg in expr.args if arg.has(Scalar_Tensor)])
-    
-    elif isinstance(expr, Mul):
-        terms = []
-        for i, factor in enumerate(expr.args):
-            if factor.has(Scalar_Tensor):
-                d_factor = tensor_derivative(factor, v)
-                other_factors = expr.args[:i] + expr.args[i+1:]
-                if d_factor: terms.append(Mul(d_factor, *other_factors))
-        return Add(*terms)
-    
-    elif isinstance(expr,Pow):#derivative of d(f^g)/dx -> (g'ln f + gf'/f) f^g
-        return expr.args[0]**expr.args[1]*(
-            tensor_derivative(expr.args[1],v)*log(expr.args[0])
-            + tensor_derivative(expr.args[0],v)*expr.args[1]/expr.args[0]
-        )
-    elif isinstance(expr,log):
-        return tensor_derivative(expr.args[0],v) / expr.args[0]
-    elif isinstance(expr,exp):
-        return tensor_derivative(expr.args[0],v) * expr
-    elif isinstance(expr, (Integer, Symbol)):
-        return S.Zero
-    else:
-        return S.Zero  # Treat anything else as constant
-
-####the gradient to be used
-def grad(expr,*vs):
-    for v in vs:
-        expr = tensor_derivative(expr, v) 
-        if isinstance(expr,TensExpr): 
-            expr = expr.contract_delta(d)
-            if expr: expr = expr.contract_metric(Id) # it takes more time 
-            expr = expand(expr) # better for optimisation
-    return expr
+def scalar_derivative(f, v): 
+    return Add(*[diff(f, s) * s._eval_partial_derivative(v)
+                 for s in f.atoms(Scalar_Tensor)]) #chain rule on all scalar tensor calsses 
  
+def tensor_derivative(expr, v):
+    terms = expr.args if isinstance(expr, TensAdd) else [expr]
+    out = []
+    for t in terms:
+        if isinstance(t, TensExpr):             
+            out += [scalar_derivative(t.coeff, v) * t.nocoeff,           # d(scalar) * tensors
+                    t.coeff * t.nocoeff._eval_partial_derivative(v)]     # scalar * d(tensors)
+        else:                                  # pure scalar term
+            out.append(scalar_derivative(t, v))
+    return TensAdd(*out).doit() if out else S.Zero
+ 
+ 
+def grad(expr, *vs):
+    if isinstance(expr,TensExpr): expr = expr.canon_bp()
+    for v in vs:
+        expr = tensor_derivative(expr, v)
+        if isinstance(expr, TensExpr):
+            expr = expr.contract_delta(d)
+            if isinstance(expr, TensExpr):
+                expr = expr.contract_metric(Id)
+            expr = expand(expr)
+    return expr
+
 
 ### CONTRACTION FUNCTION 
 def contract_TensMul(expr,X,result):
-    other_tensors = TensMul(*[
-        a for a in expr.args 
-        if not (a.head in X if isinstance(a,TensExpr) else 0)] )
+    other_tensors = TensMul(*[ a for a in expr.args  
+                              if not (a.head in X if isinstance(a,TensExpr) else 0)] )
     tensor = [a for a in expr.args if isinstance(a,TensExpr) and a.head in X ] 
     #detect and replace
     contracted_tensor = []
@@ -244,15 +218,16 @@ def int_expr(expr):
         return 0
     elif isinstance(expr,Tensor):
         return 4*pi*expr 
-    expr = expr.contract_metric(Id).replace(
-        lambda arg: isinstance(arg,TensMul) and arg.count(x) == 0,   
-        lambda arg: 4*pi*arg
-    ).replace(
-        lambda arg: isinstance(arg,TensMul) and arg.count(x) != 0,   
-        lambda arg: int_X(arg) if (not arg.count(x) % 2 and not arg.has(TensorField)) 
-        else arg if arg.has(TensorField) else 0 
-     )
-    return expr
+    elif not isinstance(expr,TensExpr): 
+        return 4*pi*expr 
+    # we perform compute before to remove the useless x.x =r^2/ 
+    return compute(expr).replace(
+        lambda arg: isinstance(arg,TensMul),   
+        lambda arg: 4*pi*arg if (not arg.has(x)) else
+            int_X(arg) if (not arg.count(x) % 2 and not arg.has(TensorField)) 
+            else arg if arg.has(TensorField) else 0  
+    )
+     
 
 def generate_perm_for_Id(ids):
     """this recursive funcitons generate all the combianaison of index representing the 
@@ -362,11 +337,13 @@ def generate_perm_for_Id_x(ids):
             else:  terms.append([ix])
     return terms                  
 
-def hr(expr, order_r,*idxs): 
-    if expr: 
-        tensor = TensMul(*[a for a in expr.args if isinstance(a,TensExpr) and not a.head == x])
-        if len(tensor.args)==1: tensor = tensor.args[0]
-        scalars = Mul(*[a for a in expr.args if not isinstance(a,TensExpr)])
+def hr(expr, power_of_r,*idxs):
+    if not idxs: return expr * r**power_of_r
+    if isinstance(expr,TensExpr): 
+        if isinstance(expr,Tensor): scalars,tensor = 1,expr
+        else: 
+            tensor = TensMul(*[a for a in expr.args if isinstance(a,TensExpr)])
+            scalars = Mul(*[a for a in expr.args if not isinstance(a,TensExpr)])
         # get the list of contracted index and others 
         idx_contracted = set([-i for i in tensor.get_free_indices()]) & set(idxs)
         idx_not_contracted = tuple(set(idxs) - idx_contracted)
@@ -374,13 +351,14 @@ def hr(expr, order_r,*idxs):
                      for turp in get_tensor_symmetry(tensor)]
         idx_syms = idx_syms + [(i,) for i in idx_not_contracted]  
     else: 
-        scalars,tensor =1,1
+        scalars,tensor = expr,1
         scheme_idx_xs = list(idxs)
-        idx_syms = []+ [(i,) for i in idxs]  
+        idx_syms = [] + [(i,) for i in idxs]  
     
     # label the symmetric index by number and generate unique permutations, and get occurence of each
     scheme_idx_xs = [[ii for ii in range(len(idx_syms)) if idx in idx_syms[ii]][0] for idx in idxs]
-    perms = [ tuple([perm[0]] + sorted(perm[1:]))  for perm in generate_perm_for_Id_x(scheme_idx_xs)]
+    perms = [ tuple([perm[0]] + sorted(perm[1:])) 
+             for perm in generate_perm_for_Id_x(scheme_idx_xs)]
     setperms = set(perms)
     reduced_perms = [[[i for i  in pair] for pair in perm] for perm in setperms]
     occurences = [perms.count(perm) for perm in setperms]
@@ -395,37 +373,35 @@ def hr(expr, order_r,*idxs):
                 markers[rank] += 1 
 
     # writing the final results with the correct coeff 
-    results = []
-    for perm,occ in zip(reduced_perms , occurences): 
-        res = (scalars *tensor * TensMul(
-                *[x(i) for i in perm[0]],
-                *[Id(i,j) for i,j in perm[1:]]
-                )).contract_delta(Id).canon_bp()
-        order = res.count(x) + (len(idxs)-res.count(x))//2
-        # order_r cannot be other thing than -1 and 1 because this coef is not yet generalized 
-        coef_2 = - 1 if order_r == 1 else 0 if order_r == -1 else 0.666
-        coef = occ * facto_facto(order+ coef_2 )* r**(-2*order+order_r)  
-        results += coef * res 
-    return results 
+    coef_2 = - 1 if power_of_r == 1 else 0 if power_of_r == -1 else 0.666
+    coefs = [facto_facto((N + (len(idxs)-N)//2) +coef_2) for N in range(len(idxs)+1)]
+    scalar_coef = [ r**(-2*(N + (len(idxs)-N)//2)+power_of_r)  
+                   for N in range(len(idxs)+1)]
+     
+    return TensAdd(*[
+        (occ * coefs[len(perm[0])] * scalar_coef[len(perm[0])] 
+        * scalars * tensor * TensMul(
+            *[x(i) for i in perm[0]],
+            *[Id(i,j) for i,j in perm[1:]]
+        )).contract_delta(Id).canon_bp()
+        for perm,occ in zip(reduced_perms,occurences)
+        ])
 
 #################################################################
 ### Below is a pattern to apply scalar function on the terms ###
 ### just in front of the tensors, this includes limit, integration (scalar), 
 ### and other. It also contain mathematica 
 #################################################################
-def scalar_operation_TensMul(expr,scalar_func,*data):
-    tensors = TensMul(*[a for a in expr.args if isinstance(a,TensExpr)])
-    scalars = Mul(*[a for a in expr.args if not isinstance(a,TensExpr)])
-    if expr==0: scalars = S.Zero
-    return tensors*scalar_func(scalars,*data)
 
-def scalar_operation(expr,scalar_func,*data):
-    if isinstance(expr,Tensor): return expr*scalar_func(1,*data)
-    if not isinstance(expr,TensExpr): return scalar_func(expr, *data)
-    return expr.canon_bp().replace(
-        lambda arg: isinstance(arg,TensMul),
-        lambda arg: scalar_operation_TensMul(arg,scalar_func,*data),
-    )    
+def scalar_operation(expr,scalar_func,*data): 
+    if isinstance(expr,TensExpr): 
+        expr = expr.canon_bp()
+        terms = expr.args if isinstance(expr, TensAdd) else [expr]
+        return TensAdd(*[arg.nocoeff*scalar_func(arg.coeff,*data) 
+                    if isinstance(arg,TensExpr) else scalar_func(arg,*data)
+                    for arg in terms])
+    else: 
+        return scalar_func(expr, *data) 
     
 lamb, E = symbols("lambda E")
 phi = Symbol('phi', positive=True)
@@ -486,8 +462,12 @@ def int_scalar_expr(expr,var,vm=1,vp=oo,Wolfram=False):
     return scalar_operation(expr, max_integrate,var,vm,vp,Wolfram)
 def series_expr(expr,X,Xo=0,n=2,Wolfram=False):
     return scalar_operation(expr, max_series,X,Xo,n,Wolfram)
-def limit_expr(expr,z,z0):
-    return scalar_operation(expr, limit,z,z0)
+def limit_expr(expr,*args):
+    return scalar_operation(expr, limit,*args)
+def diff_expr(expr,*args):
+    return scalar_operation(expr, diff,*args)
+
+def dr(X,n=1): return ntox(diff_expr(xton(X),r,n))
 
 def approxR(X,n,Xo=oo):
     '''Since r = (x . x)^1/2 its series expansion isn't quite teh same as scalar so here is a 
@@ -633,7 +613,7 @@ def FT_TensMul(expr,inverse):
     scalars = Mul(*[a for a in expr.args if not isinstance(a,TensExpr)])
     if expr==0: scalars = S.Zero   
     ### transform scalars 
-    FTscalar = FT_scalar(scalars,inverse) #need to be diff
+    FTscalar = FT_scalar(scalars,inverse) # need to be diff
     ### transform tensor just the nabla that comes with the dirac
     FTtensor_nabla = TensMul(
         *[x(n.get_indices()[0]) for n in tensor_nabla]
@@ -655,7 +635,7 @@ def FT_TensMul(expr,inverse):
 def FT_expr(expr,inverse=False):
     '''fourier transform an expression based on that x is the position vector and r its norm'''
     if isinstance(expr,Tensor) and not expr.head == x: return expr * FT_scalar(1,inverse)
-    if isinstance(expr,Tensor) and expr.head == x: return  -FT_expr(-expr,inverse) # the two is completely arbitrary there
+    if isinstance(expr,Tensor) and expr.head == x: return  -FT_expr(-expr,inverse) # the (-) is completely arbitrary there
     if not isinstance(expr,TensExpr): return FT_scalar(expr,inverse)
     return compute(expr).replace(
         lambda arg: isinstance(arg,TensMul),
@@ -668,7 +648,7 @@ def FT_expr(expr,inverse=False):
 
 def h(*idx):
     '''decaying harmonics'''
-    return hr(None , -1, *idx)
+    return hr(1 , -1, *idx)
     
 def g(*idx):
     '''growing harmonics'''
@@ -682,8 +662,6 @@ def sh(*idx):
     else:
         return 1
 
-def n(idx):
-    return x(idx)/r # norm of position 
 
 def facto_facto(n):
     return (-1)**n * Mul(*[(2*n -2*k-1) for k in range(n)])
@@ -692,14 +670,9 @@ def facto_facto(n):
 ### Standart Simplifying functions 
 
 def compute_surf(X,contract_rules= ((x,x),r**2),at_r = 1):
-    if X:
-        return  expand(Rto1(contract_expr(X,contract_rules),at_r=at_r))
-    return 0 
-        
-def compute(X, contract_rules= ((x,x),r**2)):
-    if X:
-        return expand(contract_expr(X,contract_rules))
-    return 0
+    return  expand(Rto1(contract_expr(X,contract_rules),at_r=at_r)) if X else S.Zero
+def compute(X, contract_rules= ((x,x),r**2),simp=expand):
+    return simp(contract_expr(X,contract_rules)) if X else S.Zero
 
 
 #############################################
@@ -714,9 +687,7 @@ def V_int(expr ,vm=0,vp=1,Wolfram=False): ## the var is on r,x
     # the r**2 is the metric coef
     surf_int = r**2 * int_expr(expr)
     # if surf_int: #if it is not zero
-    return expand(int_scalar_expr(surf_int,r,vm,vp,Wolfram))
-    # else: 
-        # return 0
+    return int_scalar_expr(surf_int,r,vm,vp,Wolfram)  
 
 
 ## integration over a def vol dV = (1+ 3 f )dV^0
@@ -737,103 +708,91 @@ def S_intf(expr,f):
 ###########################################
 # Substitutions of tensors expression 
 
-def replace_tesnor(Xs , names , Ts):
+def replace_tensors(Xs , names , Ts):
     '''replace a Tensor by an expr of same order. 
     This becomes quite complicated when replacing a tensor contracted with others
     this is why teh substitution is complexe here'''
     if isinstance(Xs,list): 
-        return [replace_tesnor(X,names,Ts) for X in Xs]
-    
+        return [replace_tensors(X,names,Ts) for X in Xs]
     if not isinstance(Ts,list): Ts = [Ts]
+    if not isinstance(Xs,TensExpr):  return Xs
     
-    if isinstance(Xs,TensExpr): 
-        return compute(Xs.replace(
-            lambda arg: isinstance(arg,Tensor) and arg.head.name in names, 
-            lambda arg: Ts[names.index(arg.head.name)].substitute_indices(
-                    *zip(sorted(Ts[names.index(arg.head.name)].get_free_indices() )
-                    if isinstance(Ts[names.index(arg.head.name)].get_free_indices(),list) 
-                    else [Ts[names.index(arg.head.name)].get_free_indices()],
-                    arg.get_indices()
-                    if isinstance(arg.get_indices(),list)
-                    else [arg.get_indices()]),
-                *zip(tensor_indices(f"L_0:100",L), tensor_indices(f"l_0:100",L))
-                ) if isinstance(Ts[names.index(arg.head.name)],TensExpr) 
-            else Ts[names.index(arg.head.name)]
-        ))
-    else:
-        return Xs
-        
+    dummy_idx = tensor_indices(f"l_0:50",L)
+    Ts = [T if isinstance(T,TensExpr) 
+          else T*Id(dummy_idx[0],dummy_idx[1])*Id(-dummy_idx[0],-dummy_idx[1])/3 for T in Ts]
+    subs_dict = {name : [T,  sorted(T.get_free_indices() )]  for name, T in zip(names,Ts) if T}
+    
+    return compute(Xs.replace(
+                lambda arg: isinstance(arg,Tensor) and arg.head.name in names, 
+                lambda arg: subs_dict[arg.head.name][0].substitute_indices(
+                    *zip(subs_dict[arg.head.name][1],arg.get_indices()),  
+                    *zip(tensor_indices(f"L_0:50",L), dummy_idx) # this dict cannot be pre-created 
+                    )  if arg.head.name in subs_dict else 0 
+        ).doit())
 
-def convert_to_scalar(X):
-    '''This get tensor to scalar symbols.'''
-    if isinstance(X,list): return [convert_to_scalar(X) for X in X]
-    X=X.replace(
-        lambda arg: isinstance(arg,Tensor),
-        lambda arg: symbols(arg.head.name+str(''.join([str(i) for i in arg.get_indices()])))
-    )
-    if isinstance(X,TensAdd):
-        return Add(*[Mul(*mul.args) for mul in X.args ])
-    if isinstance(X,TensMul):
-        return Mul(*X.args) 
+# the fourht funcitons below have been generated by claud IA
 
-
-# going in the other way
-def symbol_to_tensor(X,parameters_names):
-    '''Given tensors name, and order and symmetry we can reconstruct
-    expression based on scalar expression generated with convert to scalar funciton
-    for instace it is very case specific 
-    
-    names are the list of parameters (scalars that we know are tensor in solutions)'''
-    if X.name[0] in parameters_names:
-        tokens = re.findall(r'-?[A-Za-z](?:_\d+)?', X.name )[1:]
-        # the first token is the name of the tensor not idx 
-        idxsstr = " ".join(t.lstrip('-').replace('L_', 'l') for t in tokens)
-        idxs = tensor_indices(idxsstr,L)
-        if not isinstance(idxs,list): idxs = [idxs]
-        idxs = [(a if tokens[i][0] != '-' else -a ) for i,a in enumerate(idxs) ]
-        o = len(idxs)
-        Gn = TensorHead(f'{X.name[0]}_{o}',[L]*o,
-                        TensorSymmetry.direct_product(1,o-1))
-        return Gn(*idxs)
-    
-    if X.name[0] == 'd':
-        tokens = re.findall(r'-?[A-Za-z](?:_\d+)?', X.name )[1:]
-        idxsstr = " ".join(t.lstrip('-').replace('L_', 'l')  for t in tokens)
-        idxs = tensor_indices(idxsstr,L)
-        if not isinstance(idxs,list): idxs = [idxs]
-        idxs = [(a if tokens[i][0] != '-' else -a ) for i,a in enumerate(idxs) ]
-        d = TensorHead('d',[L])
-        return d(*idxs)
-    
-    if X.name[0] == 'x':
-        tokens = re.findall(r'-?[A-Za-z](?:_\d+)?', X.name )[1:]
-        idxsstr = " ".join(t.lstrip('-').replace('L_', 'l')  for t in tokens)
-        idxs = tensor_indices(idxsstr,L)
-        if not isinstance(idxs,list): idxs = [idxs]
-        idxs = [(a if tokens[i][0] != '-' else -a ) for i,a in enumerate(idxs) ]
-        return x(*idxs)
-    
-    if X.name[0] == 'V':
-        name = re.findall(r'-?[A-Za-z](?:_\d+)?', X.name )[0]
-        tokens = re.findall(r'-?[A-Za-z](?:_\d+)?', X.name )[1:]
-        idxsstr = " ".join(t.lstrip('-').replace('L_', 'l')  for t in tokens)
-        idxs = tensor_indices(idxsstr,L)
-        if not isinstance(idxs,list): idxs = [idxs]
-        idxs = [(a if tokens[i][0] != '-' else -a ) for i,a in enumerate(idxs) ]
-        return TensorHead(name,[L]*len(idxs))(*idxs)
-    
-    if X.name[:2] == 'KD':
-        tokens = re.findall(r'-?[A-Za-z](?:_\d+)?', X.name[2:])
-        idxsstr = " ".join(t.lstrip('-').replace('L_', 'l') for t in tokens)
-        idxs = tensor_indices(idxsstr,L)
-        return Id(*idxs)
-
-def scalar_to_tensor(X,parameters_names):
-    return X.replace(
-        lambda arg: isinstance(arg,Symbol),
-        lambda arg: symbol_to_tensor(arg,parameters_names)
-        )
-
+_REGISTRY = {}          # symbol name -> (TensorHead, tuple of TensorIndex)  exact data to rebuild the tensor
+ 
+ 
+def tensor_to_symbol(t):
+    """Tensor -> Symbol. The name is head.name + indices, as before (compatible with name-based code),
+    and the exact head object and index objects (names, up/down) are stored in a registry."""
+    name = str(t.head.name) + ''.join(str(i) for i in t.get_indices())
+    data = (t.head, tuple(t.get_indices()))
+    if name in _REGISTRY and _REGISTRY[name][0] != t.head:
+        raise ValueError("two different heads share the symbol name %s" % name)
+    _REGISTRY[name] = data
+    return Symbol(name)
+ 
+ 
+def symbol_to_tensor(s):
+    """Symbol created by tensor_to_symbol -> the original tensor (same head, symmetry, indices)."""
+    head, idx = _REGISTRY[s.name]
+    return head(*idx)
+ 
+ 
+def _terms(expr):
+    expr = expr.expand() if hasattr(expr, 'expand') else expr
+    return list(expr.args) if isinstance(expr, TensAdd) else [expr]
+ 
+ 
+def to_scalar(expr):
+    """Tensor expression -> scalar expression: every tensor factor becomes a Symbol
+    (contracted indices keep their names, so the contraction can be restored)."""
+    if not isinstance(expr, TensExpr):
+        return expr
+    out = S.Zero
+    for t in _terms(expr):
+        if not isinstance(t, TensExpr):
+            out += t
+            continue
+        prod = S.One
+        for f in (t.args if isinstance(t, TensMul) else [t]):      # scalars stay, tensors -> symbols
+            prod = prod * (tensor_to_symbol(f) if isinstance(f, Tensor) else f)
+        out += prod
+    return out
+ 
+from functools import reduce
+from operator import mul
+def to_tensor(expr, keep=''):
+    """Inverse of to_scalar: every registered Symbol becomes its tensor again
+    (x, n, G, F, ... all of them, whatever their first letter).
+    keep = string/list of first letters to leave as scalar symbols (e.g. the unknowns 'MDPUQ')."""
+    from sympy import expand
+    expr = expand(expr)                                    # symbols hidden in unexpanded sums/products
+    out = []
+    for t in (expr.args if isinstance(expr, Add) else [expr]):
+        coeff, tens = S.One, []
+        for f in (t.args if isinstance(t, Mul) else [t]):
+            base, e = (f.args if isinstance(f, Pow) else (f, 1))
+            if isinstance(base, Symbol) and base.name in _REGISTRY and base.name[0] not in keep:
+                tens += [symbol_to_tensor(base)] * int(e)
+            else:
+                coeff = coeff * f
+        out.append(coeff * reduce(mul, tens) if tens else coeff)
+    return TensAdd(*out).doit() if any(isinstance(o, TensExpr) for o in out) else Add(*out)
+ 
     
 ##########################################################################
 # BELOW SOME SPECIFIQUE FUNCION FOR TENSOR EQUAITON SOLUTIONS ############
@@ -843,9 +802,9 @@ def Ltraces(expr,names=['P','U']):
     '''take the trace to zero on any index of the tensor that posses the names in the
     list '''
     if isinstance(expr,list): return [Ltraces(X) for X in expr]
-    if isinstance(expr,TensExpr):
-        return expr.contract_delta(Id).replace(# remove tensor for divergence free
-            lambda arg: (isinstance(arg,Tensor) and arg.head.name[0] in names
+    if isinstance(expr,TensExpr): 
+        return expr.replace(# remove tensor for divergence free
+            lambda arg: (isinstance(arg,Tensor) and arg.head.name[0] in names and arg.get_indices()
                         and sorted(list(set( [ii if ii.is_up else -ii for ii in arg.get_indices()] )))
                         != sorted([ii if ii.is_up else -ii for ii in arg.get_indices()])),
             lambda arg: 0
@@ -861,28 +820,19 @@ def GFtraces(expr,names=['G','M']):#
     The properties of GF can be reflected into the tensors that are contracted with it
     and so additional names can be inclued'''
     if isinstance(expr,list): return [GFtraces(X,names) for X in expr]
-    if isinstance(expr,TensExpr):
-        return expr.contract_delta(Id).canon_bp().replace(# remove tensor for divergence free
-        lambda arg: (isinstance(arg,Tensor) and arg.head.name[0] in names
-                     and - arg.get_indices()[0] in arg.get_indices()[1:]),
-        lambda arg: 0
-        ).doit().replace(# remove any double contracted tensor
-        lambda arg: (isinstance(arg,Tensor) and arg.head.name[0] in names
-                     and len(arg.get_indices())-len(arg.get_free_indices()) > 3),
-        lambda arg: 0
-        ).doit().replace(
-        # When laplacian is actived the tensor becomes fully sym because grad grad p is symetric
-        # however we have to make sure that the dummy idx does not get contracted with the velocity vector
-        # do not apply this on div u terms --> they are canceled at the step before
-        lambda arg: (isinstance(arg,Tensor) and arg.head.name[0] in names and arg.head.rank > 3 
-                     and len(arg.get_indices()) - len(arg.get_free_indices()) == 2), # G may be remove
-        lambda arg: 
-            TensorHead(arg.head.name,
-                        [L]*arg.head.rank,
-                        TensorSymmetry.direct_product(len(arg.get_free_indices()),len(arg._get_dummy_indices_set()))
-                        )(*arg.get_free_indices(),*arg._get_dummy_indices_set())
-        ).canon_bp() #the doit() are NEEDED !!!
-    else: return expr
+    if not isinstance(expr,TensExpr): return expr 
+    expr = expr.contract_metric(Id)
+    return expr.replace(# remove tensor for divergence free
+        lambda arg: isinstance(arg,Tensor) and arg.head.name[0] in names and arg.get_indices(),
+        lambda arg: 0 if - arg.get_indices()[0] in arg.get_indices()[1:] else 
+                    0 if len(arg.get_indices())-len(arg.get_free_indices()) > 3 else 
+                    TensorHead(arg.head.name,
+                            [L]*arg.head.rank,
+                            TensorSymmetry.direct_product(len(arg.get_free_indices()),len(arg._get_dummy_indices_set()))
+                            )(*arg.get_free_indices(),*arg._get_dummy_indices_set()) 
+                    if arg.head.rank > 3 and len(arg.get_indices()) - len(arg.get_free_indices()) == 2 else
+                    arg
+        ).doit().canon_bp() #the doit() are NEEDED !!!
     
     
 def remove_traces(expr,GF_names = ['G','M'],L_names=['P','X','F','U']): 
@@ -917,17 +867,35 @@ def GF_permutes(expr,names=['G','M']):
 def removeKD(X,idxs = i):     
     if isinstance(X,list): return [removeKD(smallX,idxs) for smallX in X]
     if isinstance(idxs,list): 
-        for idx in idxs: X = removeKD(X,idx)
+        for idx in idxs:  
+            return removeKD(X,idx)
+    if not isinstance(X,TensExpr):
         return X
-    return X.replace(
+    return X.contract_delta(Id).replace(
         lambda arg: isinstance(arg,Tensor) and arg.head == Id 
         and (idxs in arg.get_indices()),
         lambda arg: 0
-    ).replace(
+    ).doit().replace(
         lambda arg: isinstance(arg,TensMul) and arg.count(Id) >= 2,
         lambda arg: 0  
     ).doit()
 
 
-def sym(X):
+    
+def tr(X,idxs=None):
+    if not idxs: i,j = X.get_free_indices()
+    else: i,j = idxs
+    return   (X*Id(-i,-j)).canon_bp()
+def Sd(X,idxs=None):
+    if not idxs: i,j = X.get_free_indices()
+    else: i,j = idxs
+    return (X - tr(X)*Id(i,j)/3 ).canon_bp()
+
+def sym(X,idxs=None):
+    if not idxs: i,j = X.get_free_indices()
+    else: i,j = idxs
     return (X/2+X.substitute_indices((i,j),(j,i))/2).canon_bp()
+def asym(X,idxs=None):
+    if not idxs: i,j = X.get_free_indices()
+    else: i,j = idxs
+    return (X/2-X.substitute_indices((i,j),(j,i))/2).canon_bp()

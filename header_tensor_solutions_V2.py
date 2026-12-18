@@ -21,64 +21,53 @@ const_all = [*Cf,*Cd,*Cf2,*Cd2,*Cf3,*Cd3]
 def const_to_zero(X,const=const_all):
     return X.replace(lambda arg: arg in const, lambda arg: 0 ).doit()
 
+
+def split_in_r(eq, r, *extra_coef):
+    """give list of coef of r functions such as [a,b,c] for original a*r+b*r**2+c*r**3"""
+    eq = expand(numer(together(expand(eq))))        # clear denominators: r**-5 -> polynomial in r
+    try:
+        coeffs = Poly(eq, r, *extra_coef).coeffs()  # exact decomposition into monomials
+    except PolynomialError:
+        raise ValueError(f"not polynomial in {r}{extra_coef or ''}: {eq}")
+    return [c for c in (factor(c) for c in coeffs) if c != 0]
+
+
 def solve_all(Eqs,
-              cancel_eq=[],
               simplify_func=compute,
               const=const_all,
               Display=True,
-              get_system_of_eq=False,
-              LUsolve=False):
+              get_system_of_eq=False):
+    
     if not isinstance(Eqs,list): Eqs = [Eqs]
     scalar_eqs = []
     for expr in Eqs:    
-        expr = simplify(simplify_func(expr).subs(cancel_eq).doit())
-        
-        if Display: display(expr)
-        if isinstance(expr, TensAdd):
-            scalar_eqs = scalar_eqs + [Mul(*[a 
-                                             for a in arg.args if not isinstance(a,TensExpr)]) 
-                                       for arg in expr.args]
-        else:
-            scalar_eqs.append(Mul(*[a for a in expr.args if not isinstance(a,TensExpr)]))
-    
-
+        expr = simplify(simplify_func(expr)).doit() # Doit and simplify are mandatory
+        if Display: display(expr) 
+        scalar_eqs += ([arg.coeff for arg in expr.args if arg] 
+                            if isinstance(expr, TensAdd) 
+                            else [expr.coeff] if expr else [])
+ 
     scalar_eqs_without_r = []
     for eq in scalar_eqs: 
-        if eq.has(r): 
-            exprs = [a.as_coeff_exponent(r) for a in expand(eq).as_ordered_terms()]
-            coeffs = set([a.as_coeff_exponent(r)[1] for a in expand(eq).as_ordered_terms()])
-            EQS = [Add(*[c[0] for c in exprs if coeff == c[1]]) for coeff in coeffs]
-            EQS = [e for e in EQS if e.has(*const)]
-            scalar_eqs_without_r += EQS
-        else: 
-            scalar_eqs_without_r += [eq]
+        scalar_eqs_without_r += split_in_r(eq, r) if eq.has(r) else [eq]
 
     if Display: 
         display('system:')
-        for eq in scalar_eqs_without_r:
-            display(eq)
+        for eq in scalar_eqs_without_r: display(eq) 
         
-    
     #get unique list of const that appear in the eq
     const = list(set([C  for C in const for eq in scalar_eqs_without_r if eq.has(C) ]))
-    
-    if get_system_of_eq: 
-        return scalar_eqs_without_r,const
-    
-    if LUsolve:
-        A,B = linear_eq_to_matrix(scalar_eqs_without_r,const)
-        A = simplify(A)
-        if Display: display( A,B)
-        sols =  A.gauss_jordan_solve(B)[0]
+    if get_system_of_eq:  return scalar_eqs_without_r,const
         
     else: 
+        print(f'{len(scalar_eqs_without_r)} Equations and {len(const)} Unkowns')
         sols = list(linsolve(scalar_eqs_without_r,const))[0]
     if Display: 
         display('solutions: ')
-        for C,S  in zip(const,sols): 
-            display(Eq(C ,S))
+        for C,S  in zip(const,sols):  display(Eq(C ,S))
             
-    return [(C, simplify(S)) for C,S in zip(const,sols)]
+    return [(C, S) for C,S in zip(const,sols)]
+
 ##### Iverst the stokes equations for q given force field 
 
 def invert_stokes(forcing,U1=None,P1=None,remove_dirac=True,Display=True,mu=1,const=const_all):
@@ -154,8 +143,10 @@ def harmonic_perm_I_h(ids,Cst,h0=False,Growing=False):
     if odd: orders = [i+1 for i in range(len(ids))[::2]]
     elif h0: orders  = [0]+ [i+2 for i in range(len(ids))[::2]]
     else: orders = [i+2 for i in range(len(ids))[::2]]
-    if Growing: harmo = g2
-    else: harmo = h2
+    
+    if Growing == 'Surface': harmo = sh
+    elif Growing == True: harmo = g
+    else: harmo = h
 
     for order in orders:
         combos = list(combinations(ids, order))
@@ -228,12 +219,12 @@ def P(*idxs,C=[],Growing=False,Order=[],logs=False,h0=False):
         return perm_I_x(idxs,Cst,h0=True,Order=Order,logs=logs)
 
 
-def U(*idxs,C=[],Growing=False,Order=[],logs=False):
+def U(*idxs,C=[],Growing=False,Order=[],logs=False,h0=False):
     if type(idxs[0]) == int:
         idxs = tensor_indices('i k_1:10',L)[:idxs[0]]
     Cst = [0,C]
     if not Order: 
-        exprp = x(idxs[0]) * harmonic_perm_I_h(idxs[1:],Cst,h0=False,Growing=Growing)/2
+        exprp = x(idxs[0]) * harmonic_perm_I_h(idxs[1:],Cst,h0=h0,Growing=Growing)/2
         expr  = exprp + harmonic_perm_I_h(idxs,Cst,h0=True,Growing=Growing)
         return expr.canon_bp().doit()
     else: 
@@ -261,14 +252,18 @@ def Ulamb(*idxs,C=[],Growing=False,Order=[],logs=False):
         return perm_I_x(idxs,Cst,h0=True,Order=Order,logs=logs)
     
 # harmonics func 
+def F_s(*idxs,Order=[],C=Cf): 
+    '''surface harmonics'''
+    return P(*idxs,C=C,Order=Order, Growing='Surface')
 def P_f(*idxs,Order=[],C=Cf): 
+    '''external harmonics'''
     return P(*idxs,C=C,Order=Order)
 def U_f(*idxs,Order=[],C=Cf): 
     return U(*idxs,C=C,Order=Order)
-def P_d(*idxs,Order=[],C=Cd,h0=False): 
+def P_d(*idxs,Order=[],C=Cd,h0=True): 
     return P(*idxs,C=C,Growing=True,Order=Order,h0=h0)
-def U_d(*idxs,Order=[],C=Cd): 
-    return U(*idxs,C=C,Growing=True,Order=Order)
+def U_d(*idxs,Order=[],C=Cd,h0=True): 
+    return U(*idxs,C=C,Growing=True,Order=Order,h0=h0)
 
 def E2(Ui):
     return grad(Ui,x(-j))+grad(Ui,x(-j)).substitute_indices((i,j),(j,i))
@@ -684,52 +679,83 @@ P1o = (5/8)*1/(lamb**2 + 2*lamb + 1)*(3*lamb + 2)*u_r(k)*x(-k) + (1/40)*1/lamb*r
 #############################################################################
 ## Generate lamb soltion 
 
-def L_Sol(Order,Growing=True,Decaying=False,names=['U','P']):
+def L_Sol(orders ,names=['U','P']):
     """This generate lamb general solution for stokes flow
     but only interior harmonics, since exterior harmonics are better represented
     with Green functions """
-    UN = TensorHead(f'{names[0]}_1',[L] )
-    Uf,Pf = UN(i),0
-    for o in range(Order+1)[1:]:
+    if isinstance(orders,list): Os = orders
+    else: Os = range(orders+1)[1:]
+    
+    if Os[0] == 0: 
+        Uf,Pf = 0,TensorHead('P_0',[])()
+        Os = Os[1:]
+    else: 
+        Uf,Pf = 0,0 
+    for o in Os:
         idxs = tensor_indices("k_{1:"+str(o+1)+"}",L)
         if not isinstance(idxs,list): idxs = [idxs]
         xs = TensMul(*[x(-idx) for idx in idxs])
-
+        xs2 = TensMul(*[x(-idx) for idx in idxs[:-1]])
         PN = TensorHead(f'{names[1]}_{o}',[L]*o,symmetry=TensorSymmetry.fully_symmetric(o))
-        UN = TensorHead(f'{names[0]}_{o+1}',[L]*(o+1),symmetry=TensorSymmetry.direct_product(1,o))
+        UN = TensorHead(f'{names[0]}_{o}',[L]*(o),symmetry=TensorSymmetry.direct_product(1,o-1))
  
-        Pn = PN(*idxs) * xs
+        Pn = PN(*idxs)*xs
         Pf += Pn
-        Uf += UN(i, *idxs)  *xs
+        Uf += UN(i, *idxs[:-1])*xs2
         Uf +=  grad(Pn,x(-i))*r**2* (o+3)/2/(o+1)/(2*o+3)
         Uf += -Pn * x(i)* o/ (o+1)/(2*o+3)
     return compute(Pf),compute(Uf)
-    
-def GF_Sol(order,Ms='M',G=None):
+
+  
+def GF_Sol(order,idxs_grad=[],laplacian=False,Symmetry=True,Pressure=False ,Ms='M'):
     """This is the solution of forces point force stokes equaitons;
     GF_sol=Green Funciton solution.
     The arg Ms represent teh list of moment to carry out the expansion.
     We can give explicite list of tensor otherwise it just define the generic tensor names """
-    Uf,Pf = 0,0
-    for o in range(order+1)[1:]:
-        idxs  = tensor_indices("k_{1:"+str(o+1)+"}",L)
-        if not isinstance(idxs,list): idxs = [idxs]
-        idxs_m  = [-i for i in idxs]
-        if isinstance(Ms,list) and len(Ms)==2:
-            D = TensorHead(f'{Ms[0]}_{o}',[L]*o,TensorSymmetry.direct_product(1,o-1))(*idxs_m)
-            D2 = TensorHead(f'{Ms[1]}_{o}',[L]*o,TensorSymmetry.direct_product(o))(*idxs_m)
-        else: 
-            D = TensorHead(f'{Ms}_{o}',[L]*o,TensorSymmetry.direct_product(1,o-1))(*idxs_m)
+    if isinstance(order,list): Os = order
+    else: Os = range(order+1)[1:]
+    
+    idxss = [ tensor_indices("d_{1:"+str(o+1)+"}",L) 
+                if o!=1 else [tensor_indices("d_{1}",L)]
+                for o in Os]
+    idxss_m = [ [-i for i in idxs] for idxs in idxss]
+    syms = [TensorSymmetry.direct_product(1,o-1) if Symmetry else None for o in Os] 
+    syms2 = [TensorSymmetry.direct_product(o) if Symmetry else None for o in Os] 
+    
+    if isinstance(Ms,list) and len(Ms)==2:
+        Ds = [TensorHead(f'{Ms[0]}_{o}',[L]*o,symmetry=sym)(*idxs_m) 
+              for idxs_m,o,sym in zip(idxss_m,Os,syms)]
+        D2s = [TensorHead(f'{Ms[1]}_{o}',[L]*o,symmetry=sym)(*idxs_m) 
+               for idxs_m,o,sym in zip(idxss_m,Os,syms2)]
+    else: 
+        Ds = [TensorHead(f'{Ms}_{o}',[L]*o,symmetry=sym)(*idxs_m) for idxs_m,o,sym in zip(idxss_m,Os,syms)]
         
-        Pf += hr(-D/4,-1, *idxs)
-        Uf += (hr(D.substitute_indices((idxs_m[0],i))  /4, -1, *idxs[1:]) 
-               - hr(D/8,1,i,*idxs)).canon_bp()
-        if isinstance(Ms,list) and len(Ms)==2:
-            Uf += hr(-D2/4, -1, i,*idxs )
-            
-    return Pf,Uf
-
-def eq_perms(EQs,unkown_names,parameters_names,idx_all):
+    Dis = [D.substitute_indices((idxs_m[0],i)) for D,idxs_m in zip(Ds,idxss_m)]
+     
+    if laplacian:
+        return TensAdd(*[hr(- D/4,-1,i,*idxs,*idxs_grad) for D,idxs in zip(Ds,idxss)]) 
+        
+    if isinstance(Ms,list) and len(Ms)==2: 
+        U = TensAdd(
+            *[hr(Di/4,-1,*idxs[1:],*idxs_grad) for Di,idxs in zip(Dis,idxss)],
+            *[hr(- D/8,1,i,*idxs,*idxs_grad) for D,idxs in zip(Ds,idxss)],
+            *[hr(-D2/4, -1, i,*idxs, *idxs_grad ) for D2,idxs in zip(D2s,idxss)]
+        )
+        if Pressure: 
+            P = TensAdd(*[hr(-D/4,-1, *idxs, *idxs_grad) for D,idxs in zip(Ds,idxss)])
+            return (P.canon_bp(),U.canon_bp()) if (isinstance(U,TensExpr) and isinstance(P,TensExpr)) else (P,U) 
+        return U.canon_bp() if isinstance(U,TensExpr) else U   
+    else: 
+        U = TensAdd(
+            *[hr(Di/4,-1,*idxs[1:],*idxs_grad) for Di,idxs in zip(Dis,idxss)],
+            *[hr(- D/8,1,i,*idxs,*idxs_grad) for D,idxs in zip(Ds,idxss)]
+        ) 
+        if Pressure: 
+            P = TensAdd(*[hr(-D/4,-1, *idxs, *idxs_grad) for D,idxs in zip(Ds,idxss)])  
+            return( P.canon_bp(),U.canon_bp() )if (U and P) else (P,U) 
+        return U.canon_bp() if isinstance(U,TensExpr) else U   
+      
+def eq_perms(EQs,unkown_names,idx_all):
     '''This generate all permutation of index and apply symmetry contraint on
     tensor in the expression'''
     eqs=[]
@@ -738,14 +764,13 @@ def eq_perms(EQs,unkown_names,parameters_names,idx_all):
         permut = list(permutations(idx_all,r=len(idx)))
         for perm in permut:
             dict = [(i,i_new) for i,i_new in zip(idx,perm)]
-            scalar_eq = convert_to_scalar(eq.substitute_indices(*dict).canon_bp())
+            scalar_eq = to_scalar(eq.substitute_indices(*dict).canon_bp())
             if scalar_eq not in eqs: eqs.append(scalar_eq)
             
-    scalar_unkown = list(set([s for SS in eqs for s in SS.free_symbols if s.name[0] in unkown_names]))
-    scalar_parameters = list(set([s for SS in eqs for s in SS.free_symbols if s.name[0] in parameters_names]))
-    return eqs,scalar_unkown,scalar_parameters
+    scalar_unkown = list(set([s for SS in eqs for s in SS.free_symbols if s.name[0] in unkown_names])) 
+    return eqs,scalar_unkown
 
-def eq_perms2 (EQs,unkown_names,parameters_names,idx_all,idx_not_sym):
+def eq_perms2 (EQs,unkown_names,idx_all,idx_not_sym):
     '''This generate the permutaion over the index that is not symmetric given in argument'''
     eqs,eqs2=[],[]
     for eq in EQs:
@@ -766,24 +791,22 @@ def eq_perms2 (EQs,unkown_names,parameters_names,idx_all,idx_not_sym):
                 dict = [(i,i_new) for i,i_new in zip(idxs,perm)]
                 eqs2.append(eq.substitute_indices(*dict).canon_bp()) 
             
-    eqs = convert_to_scalar(eqs + eqs2)
-    
-    scalar_unkown = list(set([s for SS in eqs for s in SS.free_symbols if s.name[0] in unkown_names]))
-    parameters_names = list(set([s for SS in eqs for s in SS.free_symbols if s.name[0] in parameters_names]))
-    return eqs,scalar_unkown,parameters_names
+    eqs = [to_scalar(eq) for eq in eqs+eqs2]
+    scalar_unkown = list(set([s for SS in eqs for s in SS.free_symbols if s.name[0]  in unkown_names]))
+    return eqs,scalar_unkown
 
-def solve_all_tensors(EQs,unkown_names,parameters_names,idx_all,idx_not_sym=None,Display=False):
+def solve_all_tensors(EQs,unkown_names,idx_all,idx_not_sym=None,Display=False):
     '''This function solve for the tensor unkown of a linear system of tensor equations'''    
     if Display: [display(eq) for eq in EQs] 
     if idx_not_sym: 
-        eqs,unkowns,parameters = eq_perms2(EQs,unkown_names,parameters_names,idx_all,idx_not_sym)
+        eqs,unkowns = eq_perms2(EQs,unkown_names,idx_all,idx_not_sym)
     else: 
-        eqs,unkowns,parameters = eq_perms(EQs,unkown_names,parameters_names,idx_all)
+        eqs,unkowns = eq_perms(EQs,unkown_names,idx_all)
         
 
     printt('Unkown: ', len(unkowns),unkowns)
     printt('Equations: ', len(eqs),'...')
-    # sols = list(factor(linsolve(eqs,unkowns),parameters))[0]
+
     sols = list(linsolve(eqs,unkowns))[0]
 
     printt('System solved !')
@@ -802,8 +825,9 @@ def solve_all_tensors(EQs,unkown_names,parameters_names,idx_all,idx_not_sym=None
     for unkown_name in unkown_names: 
         sub_tensor_names = [unkown  for unkown in tensor_names if unkown.name[0] == unkown_name]
         sub_sols = [sols[unkowns.index(tensor_name)] for tensor_name in sub_tensor_names]     
-        res.append([scalar_to_tensor(eq,parameters_names).canon_bp() if eq else 0 for eq in sub_sols])
-    return res if len(res) > 1 else res[0] # returns list of list of unkowns 
+        res.append([simplify(to_tensor(eq)) for eq in sub_sols])
+        res = [sorted(res_, key=lambda x: x.rank if isinstance(x,TensExpr) else 0)  for res_ in res]
+    return res if len(res) >1 else res[0]
 
 ####################################################################
 # generate the solution based on permutations 
@@ -868,7 +892,7 @@ def moment(tens,tens_bis,order,Cst):
         else: 
             cst_list =  [ cst   for idx,cst in id_list]
             moment = moment.subs([(cst,cst_list[0]) for cst in cst_list ])
-    moment = replace_tesnor(moment, [tenb.name for tenb in tens_bis],  
+    moment = replace_tensors(moment, [tenb.name for tenb in tens_bis],  
                             [ten(i,k,-k) if order == 0 else 
                                 ten(*tensor_indices(f"k_0:{order+1}",L),k,-k) for order,ten in 
                              enumerate(tens[2:])])
